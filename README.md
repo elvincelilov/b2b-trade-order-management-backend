@@ -4,7 +4,7 @@ Spring Boot 3 · Java 17 · MySQL 8 · JWT Security · Docker · Swagger · MIT 
 
 >  Return to lightweight overview: [main branch](../../tree/main)
 
-A production-style B2B trading backend system that simulates a simplified exchange engine with LIMIT and MARKET order processing, transactional trade execution, and secure JWT-based authentication.
+ A production-style B2B trading backend system designed to simulate a simplified exchange engine with transactional trade execution and secure JWT-based authentication.
 
 ---
 
@@ -12,7 +12,7 @@ A production-style B2B trading backend system that simulates a simplified exchan
 
 - Stateless JWT authentication
 - Role-based authorization (ADMIN / BUYER / SELLER)
-- Order Book system (LIMIT & MARKET orders)
+- Order Book system 
 - Trade matching logic
 - Transaction-safe trade execution
 - Real-time buy/sell processing
@@ -38,70 +38,285 @@ Spring Boot REST API
 
 ---
 
-# 👥 User Roles
+##  User Roles & Access Control
 
-###  ADMIN
-- Full system access
-- View reports
-- Manage users
+The platform uses **stateless JWT authentication** and **role-based access control (RBAC)** enforced via Spring Security.
 
-###  SELLER
-- Place SELL orders
-- Add products
-- View own trade history
-
-###  BUYER
-- Place BUY orders
-- Execute MARKET orders
-- View own trade history
-
----
-
-#  Order System
-
-## Order Types
-
-### LIMIT Order
-- Executes only at specified price
-- Stored in order book until matched
-
-### MARKET Order
-- Executes immediately against best available price
-
----
-
-#  TradeTransactionService (Core Engine)
-
-Handles:
-
-- Matching BUY and SELL orders
-- Partial and full order fills
-- Transaction-safe execution
-- Prevents invalid state transitions
-- Updates order status correctly
-
-All matching logic runs inside database transactions to ensure consistency.
-
----
-
-#  Security Model
-
-### Authentication
-- JWT-based stateless authentication
-- Access token required for protected endpoints
-
-Header format:
-
+All protected endpoints require a valid JWT access token:
 
 Authorization: Bearer <access_token>
 
+---
+---
 
-### Protected Routes
-- `/admin/**`
-- `/buyer/**`
-- `/seller/**`
+##  Core Business Logic
 
-Role-based restrictions enforced via Spring Security configuration.
+The B2B Trade Order Management System is designed around transactional consistency, strict state control, and deterministic order matching.
+
+The core business logic is implemented within the service layer, primarily inside the `TradeTransactionService`, `BuyOrderService`, and `SellOrderService`.
+
+---
+
+###  Order Creation Logic
+
+When a BUY or SELL order is created:
+
+- The authenticated user's identity is extracted from JWT.
+- Product existence and active status are validated.
+- Order price and quantity are validated.
+- Initial order status is set (`OPEN` / `PENDING`).
+- The order is persisted to the database.
+- The order becomes visible in the Order Book.
+
+All operations are validated before persistence to prevent invalid states.
+
+---
+
+### Order Book Aggregation
+
+The Order Book:
+
+- Aggregates BUY and SELL orders per product.
+- Groups orders by price level.
+- Sorts:
+    - BUY orders → Highest price first (descending)
+    - SELL orders → Lowest price first (ascending)
+- Returns summarized quantity per price level.
+
+This ensures correct price-time priority representation.
+
+---
+
+###  Matching Engine Logic
+
+The matching process is executed via:
+
+`POST /api/trades/match`
+
+Matching follows these rules:
+
+- BUY price must be **greater than or equal to** SELL price.
+- Price-time priority is respected.
+- Partial fills are supported.
+- Orders remain OPEN until fully filled.
+- Orders become COMPLETED when quantity reaches zero.
+
+For each successful match:
+
+- A `TradeTransaction` record is created.
+- Buyer and seller balances are updated atomically.
+- Order quantities are reduced accordingly.
+- Order statuses are updated.
+
+---
+
+### Transaction Management
+
+All trade executions run inside a database transaction.
+
+This guarantees:
+
+- Atomic balance updates
+- No partial state corruption
+- No double spending
+- Consistent order status transitions
+- Rollback on failure
+
+If any validation fails, the entire transaction is reverted.
+
+---
+
+###  Order Cancellation Rules
+
+A user can cancel:
+
+- Only their own orders
+- Only orders that are not fully completed
+
+Cancelled orders:
+
+- Are marked with `CANCELLED` status
+- Are removed from active order book aggregation
+- Cannot be reactivated
+
+---
+
+###  Reporting & Aggregation Logic
+
+Reports are generated using aggregated trade data:
+
+- Total trade volume
+- Total transactions count
+- User-level trade statistics
+- Platform-wide analytics (ADMIN)
+
+All reports are derived from persisted `TradeTransaction` records.
+
+---
+
+###  Security Enforcement in Business Flow
+
+Every business operation enforces:
+
+- Role validation via `@PreAuthorize`
+- Authenticated identity extraction
+- Ownership checks (user can modify only their own orders)
+- Protection against unauthorized state modification
+
+---
+
+##  Design Principles Applied
+
+- Layered Architecture
+- Separation of Concerns
+- Transactional Consistency
+- Deterministic Matching Logic
+- Stateless Authentication
+- Clear Domain Modeling
+- Explicit State Transitions
+
+The system is designed to simulate a simplified exchange engine while maintaining production-grade architectural standards.
+
+##  ADMIN
+
+Full administrative authority over the entire B2B trading platform.
+
+### User Management
+- `GET /api/admin/users`  
+  List platform users (optional role filter, paginated)
+
+- `PUT /api/admin/users/{id}/block`  
+  Block a user account
+
+- `PUT /api/admin/users/{id}/unblock`  
+  Unblock a user account
+
+- `DELETE /api/admin/users/{id}`  
+  Permanently delete a user
+
+
+### Platform Reporting
+- `GET /api/admin/reports`  
+  Get overall platform summary
+
+- `GET /api/reports/admin`  
+  Get trading analytics report
+
+- `GET /api/reports/admin/history`  
+  Get full trade history (paginated)
+
+
+### Product Management
+- `POST /api/products`  
+  Create a new product
+
+- `PUT /api/products/{id}`  
+  Update product details
+
+- `PUT /api/products/{id}/deactivate`  
+  Deactivate product
+
+- `PUT /api/products/{id}/activate`  
+  Activate product
+
+- `GET /api/products/inactive`  
+  View inactive products
+
+
+### Trade Execution
+- `POST /api/trades/match`  
+  Execute order matching engine
+
+
+### Market Access
+- `GET /api/market/orderbook/{productId}`  
+  View order book for a product
+
+---
+
+##  BUYER
+
+Responsible for placing and managing purchase orders.
+
+### Buy Order Management
+- `POST /api/buy-orders`  
+  Create buy order
+
+- `GET /api/buy-orders`  
+  List own buy orders (optional status filter)
+
+- `DELETE /api/buy-orders/{id}`  
+  Cancel own buy order
+
+
+### Personal Reporting
+- `GET /api/reports/me`  
+  View personal trading summary
+
+- `GET /api/reports/me/history`  
+  View personal trade history (paginated)
+
+
+### Market & Products
+- `GET /api/products`  
+  List active products (search supported)
+
+- `GET /api/market/orderbook/{productId}`  
+  View order book
+
+
+### Account Management
+- `PUT /api/users/change-password`  
+  Change account password
+
+---
+
+##  SELLER
+
+Responsible for placing and managing sell orders.
+
+### Sell Order Management
+- `POST /api/sell-orders`  
+  Create sell order
+
+- `GET /api/sell-orders`  
+  List own sell orders (optional status filter)
+
+- `DELETE /api/sell-orders/{id}`  
+  Cancel own sell order
+
+
+### Personal Reporting
+- `GET /api/reports/me`  
+  View personal trading summary
+
+- `GET /api/reports/me/history`  
+  View personal trade history (paginated)
+
+
+### Market & Products
+- `GET /api/products`  
+  List active products
+
+- `GET /api/market/orderbook/{productId}`  
+  View order book
+
+
+### Account Management
+- `PUT /api/users/change-password`  
+  Change account password
+
+---
+
+##  Public Endpoints
+
+Accessible without authentication:
+
+- `POST /api/auth/register`  
+  Register as BUYER or SELLER
+
+- `POST /api/auth/login`  
+  Authenticate and receive JWT access token
 
 ---
 
@@ -255,7 +470,80 @@ docs/
 - `main` → Lightweight presentation branch
 - `development` → Active development branch
 
+
 ---
+
+#  API Demonstration
+
+All endpoints were tested using both **Swagger UI** and **Postman** to validate authentication, role-based access control, order processing, and trade execution flow.
+
+---
+
+##  Swagger UI Screenshots
+
+###  Authentication
+
+![Swagger Login](docs/swagger/b2b_login.png)
+
+![Swagger Register](docs/swagger/b2b_register.png)
+
+---
+
+###  Product & Order Management
+
+![Swagger Get Products](docs/swagger/b2b_getProducts.png)
+
+![Swagger Create Buy Order](docs/swagger/b2b_create_buyOrder.png)
+
+![Swagger Create Sell Order](docs/swagger/b2b_addSellOrder.png)
+
+![Swagger Order Book](docs/swagger/b2b_orderBook.png)
+
+---
+
+###  Trade Execution & Reports
+
+![Swagger Execute Trade](docs/swagger/b2b_trade.png)
+
+![Swagger Personal Report](docs/swagger/b2b_reports_me.png)
+
+![Swagger Report History](docs/swagger/b2b_reportme_history.png)
+
+![Swagger Change Password](docs/swagger/b2b_user_changePassword.png)
+
+---
+
+##  Postman Screenshots
+
+###  Authentication Flow
+
+![Postman Login](docs/postman/b2b_login_p.png)
+
+![Postman Register](docs/postman/b2b_register_p.png)
+
+---
+
+###  Product & Order Flow
+
+![Postman Add Product](docs/postman/b2b_admin_addProduct_p.png)
+
+![Postman Get Active Products](docs/postman/b2b_admin_getActiveProducts_p.png)
+
+![Postman Get Inactive Products](docs/postman/b2b_admin_getInactiveProducts_p.png)
+
+![Postman Create Buy Order](docs/postman/b2b_buyOrder_delete_p.png)
+
+---
+
+###  Trade & Admin Operations
+
+![Postman Trade Execution](docs/postman/b2b_tradeAlreadyComplate_p.png)
+
+![Postman Delete Order](docs/postman/b2b_buyOrder_delete_p.png)
+
+![Postman Reports Me](docs/postman/b2b_reports_me_p.png)
+
+
 
 #  Future Improvements
 
@@ -267,7 +555,7 @@ docs/
 
 ---
 
-# 📜 License
+#  License
 
 MIT License
 
